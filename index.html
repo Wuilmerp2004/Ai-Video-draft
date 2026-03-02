@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reality Defender — Web Demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; max-width: 900px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    button { padding: 10px 12px; border-radius: 10px; border: 1px solid #ccc; background: #f6f6f6; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    pre { background: #0b1020; color: #e7ecff; padding: 12px; border-radius: 12px; overflow:auto; }
+    .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    .muted { color:#666; }
+    .pill { display:inline-block; padding: 4px 10px; border-radius:999px; border:1px solid #ddd; }
+  </style>
+</head>
+<body>
+  <h1>Reality Defender (Python SDK) — Web Demo</h1>
+  <p class="muted">Uploads a file to your backend, which calls Reality Defender. Then the page polls for results.</p>
+
+  <div class="card">
+    <div class="row">
+      <input id="file" type="file" />
+      <button id="analyzeBtn">Analyze</button>
+      <span id="state" class="pill">Idle</span>
+    </div>
+    <p class="muted" style="margin-top:10px;">
+      Backend expected at: <code>http://127.0.0.1:8000</code>
+    </p>
+  </div>
+
+  <div class="card">
+    <h3>Result</h3>
+    <pre id="output">{}</pre>
+  </div>
+
+  <script>
+    const API_BASE = "http://127.0.0.1:8000";
+    const fileEl = document.getElementById("file");
+    const analyzeBtn = document.getElementById("analyzeBtn");
+    const output = document.getElementById("output");
+    const state = document.getElementById("state");
+
+    function setState(text) {
+      state.textContent = text;
+    }
+
+    async function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    analyzeBtn.addEventListener("click", async () => {
+      const file = fileEl.files?.[0];
+      if (!file) {
+        alert("Choose a file first.");
+        return;
+      }
+
+      analyzeBtn.disabled = true;
+      output.textContent = "{}";
+      setState("Uploading…");
+
+      try {
+        // 1) Upload to backend
+        const form = new FormData();
+        form.append("file", file);
+
+        const upRes = await fetch(`${API_BASE}/analyze`, {
+          method: "POST",
+          body: form
+        });
+
+        if (!upRes.ok) {
+          const err = await upRes.json().catch(() => ({}));
+          throw new Error(err.detail || `Upload error (${upRes.status})`);
+        }
+
+        const { request_id } = await upRes.json();
+        setState(`Polling… (${request_id})`);
+
+        // 2) Poll backend for results
+        // rd.get_result() already polls server-side, but the overall analysis can still take time,
+        // so we retry if backend temporarily errors or returns PROCESSING.
+        for (let attempt = 1; attempt <= 30; attempt++) {
+          await sleep(1500);
+
+          const rRes = await fetch(`${API_BASE}/result/${encodeURIComponent(request_id)}`);
+          if (!rRes.ok) {
+            const err = await rRes.json().catch(() => ({}));
+            // transient errors: keep trying a bit
+            if (attempt < 30) continue;
+            throw new Error(err.detail || `Result error (${rRes.status})`);
+          }
+
+          const result = await rRes.json();
+          output.textContent = JSON.stringify(result, null, 2);
+
+          const status = (result.status || "").toUpperCase();
+          // If your API returns final statuses only, this will end immediately.
+          if (status && status !== "PROCESSING") {
+            setState(`Done: ${status} (score ${Number(result.score ?? 0).toFixed(2)})`);
+            analyzeBtn.disabled = false;
+            return;
+          }
+        }
+
+        setState("Timed out waiting for result.");
+      } catch (e) {
+        setState("Error");
+        output.textContent = JSON.stringify({ error: String(e.message || e) }, null, 2);
+      } finally {
+        analyzeBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
